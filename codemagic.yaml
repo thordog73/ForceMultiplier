@@ -1,19 +1,15 @@
-# Force Multiplier: Block Academy — native iPhone + iPad game.
-# The identity below MUST match your Apple Developer App ID and Xcode bundle ID.
-# This workflow produces a signed IPA artifact when Codemagic signing identities are configured.
+﻿# Restored from the working ForceMultiplier-ONE-BUTTON-TestFlight release pattern.
+# This branch-based workflow builds the PUBLIC Block Academy under the EXISTING
+# Force Multiplier Apple app. No new repository or Apple bundle identifier.
 workflows:
   ios-release:
-    name: Force Multiplier Block Academy — iOS IPA
+    name: "Force Multiplier: Block Academy - signed IPA + TestFlight"
     instance_type: mac_mini_m2
     max_build_duration: 120
-    triggering:
-      events:
-        - push
-      branch_patterns:
-        - pattern: main
-          include: true
-          source: true
-      cancel_previous_builds: true
+    # The Windows UPLOAD.cmd triggers this workflow through Codemagic REST API.
+    # No GitHub webhook is needed and double-triggering is avoided.
+    integrations:
+      app_store_connect: ten-minute-wins-apple
     environment:
       xcode: latest
       ios_signing:
@@ -23,37 +19,43 @@ workflows:
         XCODE_PROJECT: ForceMultiplierBlockAcademy.xcodeproj
         XCODE_SCHEME: ForceMultiplierBlockAcademy
     scripts:
-      - name: Validate native project
+      - name: Confirm the exact existing app identity and bundled games
         script: |
           set -eu
+          test -f BlockAcademy/Web/index.html
+          test -f BlockAcademy/Web/Force_Multiplier_Block_Academy_Control_Charts.html
+          test -f BlockAcademy/Web/Force_Multiplier_Block_Academy_Routes_and_Fleet.html
+          grep -q 'PRODUCT_BUNDLE_IDENTIFIER = com.fredesser.forcemultiplier;'             "$XCODE_PROJECT/project.pbxproj"
           xcodebuild -list -project "$XCODE_PROJECT"
-      - name: Apply signing profiles
+      - name: Apply existing Apple signing profiles to Block Academy only
         script: xcode-project use-profiles --project "$XCODE_PROJECT"
-      - name: Set increasing build number
+      - name: Set a new unique TestFlight build number
         script: |
           set -eu
-          if [ -n "${BUILD_NUMBER:-}" ]; then
-            # Only update this app: legacy Xcode projects may also live in this repository.
-            sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9][0-9]*;/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" "$XCODE_PROJECT/project.pbxproj"
-          fi
-      - name: Build signed IPA
-        script: |
-          set -eu
-          xcode-project build-ipa --project "$XCODE_PROJECT" --scheme "$XCODE_SCHEME"
+          BUILD_NUM="$(date -u +%Y%m%d%H%M%S)"
+          sed -i '' -E "s/CURRENT_PROJECT_VERSION = [0-9]+;/CURRENT_PROJECT_VERSION = ${BUILD_NUM};/g"             "$XCODE_PROJECT/project.pbxproj"
+          grep -q "CURRENT_PROJECT_VERSION = ${BUILD_NUM};" "$XCODE_PROJECT/project.pbxproj"
+          echo "Block Academy version: 23.0.0 ($BUILD_NUM)"
+      - name: Build signed App Store IPA
+        script: xcode-project build-ipa --project "$XCODE_PROJECT" --scheme "$XCODE_SCHEME"
     artifacts:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
-      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.app
       - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        submit_to_app_store: false
 
   ios-simulator:
-    name: Force Multiplier Block Academy — Simulator (no signing)
+    name: "Force Multiplier: Block Academy - simulator check"
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
       xcode: latest
     scripts:
-      - name: Build unsigned iOS Simulator app
+      - name: Compile unsigned iPhone/iPad Simulator app
         script: |
           set -eu
           xcodebuild -project ForceMultiplierBlockAcademy.xcodeproj \
@@ -63,3 +65,4 @@ workflows:
     artifacts:
       - $HOME/Library/Developer/Xcode/DerivedData/**/Build/Products/Debug-iphonesimulator/*.app
       - /tmp/xcodebuild_logs/*.log
+
