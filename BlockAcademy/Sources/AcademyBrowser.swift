@@ -20,17 +20,17 @@ final class AcademyBrowser: NSObject, ObservableObject, WKNavigationDelegate {
         "Privacy.html"
     ]
     private var history: [String] = []
-    private var currentPage = "index.html"
+    private var currentPage = "Force_Multiplier_Block_Academy_Control_Charts.html"
     private let storagePrefix = "FMBA.progress."
 
     override init() {
         super.init()
-        open("index.html", recordingHistory: false)
+        open("Force_Multiplier_Block_Academy_Control_Charts.html", recordingHistory: false)
     }
 
     func goHome() {
         history.removeAll()
-        open("index.html", recordingHistory: false)
+        open("Force_Multiplier_Block_Academy_Control_Charts.html", recordingHistory: false)
     }
 
     func goBack() {
