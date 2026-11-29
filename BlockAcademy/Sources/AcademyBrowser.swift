@@ -2,6 +2,7 @@ import Foundation
 import Combine
 import WebKit
 import UIKit
+import AVFoundation
 
 // Rebuild one WebView per page rather than repeatedly calling loadFileURL on the same
 // view. This is compatible with WebKit's file access sandbox, including recent iOS releases.
@@ -15,22 +16,27 @@ final class AcademyBrowser: NSObject, ObservableObject, WKNavigationDelegate {
 
     private let pages: Set<String> = [
         "index.html",
+        "BlockAcademy_50_Skills.html",
+        "BlockAcademy_Advanced_Case_Studio.html",
         "Force_Multiplier_Block_Academy_Control_Charts.html",
+        "Force_Multiplier_Block_Academy_Statistics_Course.html",
+        "Force_Multiplier_Block_Academy_Course_Overview.html",
         "Force_Multiplier_Block_Academy_Routes_and_Fleet.html",
         "Privacy.html"
     ]
     private var history: [String] = []
-    private var currentPage = "index.html"
+    private var currentPage = "BlockAcademy_50_Skills.html"
     private let storagePrefix = "FMBA.progress."
+    private let nativeVoice = AcademyVoiceHandler()
 
     override init() {
         super.init()
-        open("index.html", recordingHistory: false)
+        open("BlockAcademy_50_Skills.html", recordingHistory: false)
     }
 
     func goHome() {
         history.removeAll()
-        open("index.html", recordingHistory: false)
+        open("BlockAcademy_50_Skills.html", recordingHistory: false)
     }
 
     func goBack() {
@@ -43,6 +49,7 @@ final class AcademyBrowser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     private func open(_ filename: String, recordingHistory: Bool) {
+        nativeVoice.stop()
         guard pages.contains(filename),
               let folder = Bundle.main.resourceURL?.appendingPathComponent("Web", isDirectory: true),
               FileManager.default.fileExists(atPath: folder.appendingPathComponent(filename).path)
@@ -61,6 +68,7 @@ final class AcademyBrowser: NSObject, ObservableObject, WKNavigationDelegate {
         let scripts = configuration.userContentController
         let nativeStore = NativeStorageHandler(browser: self)
         scripts.add(nativeStore, name: "academyStorage")
+        scripts.add(nativeVoice, name: "academyVoice")
         scripts.addUserScript(WKUserScript(source: makeStorageScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         scripts.addUserScript(WKUserScript(source: """
             document.addEventListener('click', function(event) {
@@ -150,6 +158,19 @@ final class AcademyBrowser: NSObject, ObservableObject, WKNavigationDelegate {
         decisionHandler(.cancel)
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let installed = AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.lowercased().hasPrefix("en") }
+            .map { voice in
+                ["id": voice.identifier, "name": voice.name, "lang": voice.language,
+                 "gender": voice.gender == .male ? "male" : voice.gender == .female ? "female" : "unspecified"]
+            }
+        if let bytes = try? JSONSerialization.data(withJSONObject: installed),
+           let json = String(data: bytes, encoding: .utf8) {
+            webView.evaluateJavaScript("window.BAVoice?.setNativeVoices(\(json))", completionHandler: nil)
+        }
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         errorMessage = error.localizedDescription
         showError = true
@@ -161,5 +182,55 @@ private final class NativeStorageHandler: NSObject, WKScriptMessageHandler {
     init(browser: AcademyBrowser) { self.browser = browser }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         Task { @MainActor [weak browser] in browser?.handleMessage(message.body) }
+    }
+}
+
+
+// Offline speech in the signed iOS app. All text stays on the device.
+@MainActor
+private final class AcademyVoiceHandler: NSObject, WKScriptMessageHandler {
+    private let synthesizer = AVSpeechSynthesizer()
+
+    func stop() {
+        synthesizer.stopSpeaking(at: .immediate)
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let info = message.body as? [String: Any],
+              let action = info["action"] as? String else { return }
+        if action == "stop" { stop(); return }
+        guard action == "speak", let raw = info["text"] as? String, !raw.isEmpty else { return }
+        let text = String(raw.prefix(600))
+        let speed = Float((info["rate"] as? NSNumber)?.doubleValue ?? 1.0)
+        let pitch = Float((info["pitch"] as? NSNumber)?.doubleValue ?? 1.0)
+        let volume = Float((info["volume"] as? NSNumber)?.doubleValue ?? 1.0)
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.rate = min(AVSpeechUtteranceMaximumSpeechRate,
+                             max(AVSpeechUtteranceMinimumSpeechRate,
+                                 AVSpeechUtteranceDefaultSpeechRate * min(1.7, max(0.65, speed))))
+        utterance.pitchMultiplier = min(1.9, max(0.6, pitch))
+        utterance.volume = min(1.0, max(0.0, volume))
+        if let identity = info["voice"] as? String, identity != "auto" {
+            utterance.voice = AVSpeechSynthesisVoice(identifier: identity)
+                ?? AVSpeechSynthesisVoice.speechVoices().first(where: { $0.name == identity })
+        }
+        // On a native iPhone/iPad, Apple's voice metadata identifies male and
+        // female voices. This is an actual voice selection, not just pitch shifting.
+        if utterance.voice == nil, let preferred = info["gender"] as? String,
+            preferred == "male" || preferred == "female" {
+            let matching = AVSpeechSynthesisVoice.speechVoices().filter { voice in
+                voice.language.lowercased().hasPrefix("en") &&
+                (preferred == "male" ? voice.gender == .male : voice.gender == .female)
+            }
+            utterance.voice = matching.sorted { first, second in
+                let firstUS = first.language.lowercased() == "en-us"
+                let secondUS = second.language.lowercased() == "en-us"
+                if firstUS != secondUS { return firstUS }
+                return first.quality.rawValue > second.quality.rawValue
+            }.first
+        }
+        if utterance.voice == nil { utterance.voice = AVSpeechSynthesisVoice(language: "en-US") }
+        stop()
+        synthesizer.speak(utterance)
     }
 }
