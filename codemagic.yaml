@@ -1,82 +1,65 @@
-# Version 22: every game asset is bundled. Workflows are started manually.
-# App Store Connect record: ForceMultiplierSimulator (6833361372).
-# A manually started ios-app-store build uploads to Apple without requesting review.
+# Force Multiplier: Block Academy — native iPhone + iPad game.
+# The identity below MUST match your Apple Developer App ID and Xcode bundle ID.
+# This workflow produces a signed IPA artifact when Codemagic signing identities are configured.
 workflows:
-  ios-simulator:
-    name: Force Multiplier - iPhone and iPad simulator check
+  ios-release:
+    name: Force Multiplier Block Academy — iOS IPA
     instance_type: mac_mini_m2
-    max_build_duration: 60
+    max_build_duration: 120
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+      cancel_previous_builds: true
     environment:
       xcode: latest
-      node: 22
-      cocoapods: 1.16.2
-    scripts:
-      - name: Check current Apple SDK
-        script: bash scripts/check-apple-tools.sh
-      - name: Install locked dependencies
-        script: npm ci
-      - name: Select build number
-        script: node scripts/set-build-number.mjs --offline
-      - name: Sync bundled game and native project
-        script: npm run ios:sync
-      - name: Validate game and native configuration
-        script: |
-          npm test
-          npm run verify
-      - name: Build and launch on iPhone and iPad
-        script: npm run ios:simulator
-    artifacts:
-      - artifacts/simulator/**
-      - ios/App/Podfile.lock
-      - build/simulator/Build/Products/Debug-iphonesimulator/App.app
-
-  ios-app-store:
-    name: ForceMultiplierSimulator - App Store upload
-    instance_type: mac_mini_m2
-    max_build_duration: 60
-    integrations:
-      app_store_connect: ten-minute-wins-apple
-    environment:
-      xcode: latest
-      node: 22
-      cocoapods: 1.16.2
-      vars:
-        APP_STORE_APPLE_ID: "6833361372"
       ios_signing:
         distribution_type: app_store
         bundle_identifier: com.fredesser.forcemultiplier
-      # Import this app's App Store profile and its matching certificate in Codemagic.
-      # APPLE_TEAM_ID is optional when xcode-project use-profiles configures it.
+      vars:
+        XCODE_PROJECT: ForceMultiplierBlockAcademy.xcodeproj
+        XCODE_SCHEME: ForceMultiplierBlockAcademy
     scripts:
-      - name: Check current Apple SDK
-        script: bash scripts/check-apple-tools.sh
-      - name: Verify Apple application selection
+      - name: Validate native project
         script: |
-          if [ -z "${APP_STORE_APPLE_ID:-}" ]; then
-            echo "Set APP_STORE_APPLE_ID to the numeric ID of the Force Multiplier app in App Store Connect." >&2
-            exit 1
+          set -eu
+          xcodebuild -list -project "$XCODE_PROJECT"
+      - name: Apply signing profiles
+        script: xcode-project use-profiles --project "$XCODE_PROJECT"
+      - name: Set increasing build number
+        script: |
+          set -eu
+          if [ -n "${BUILD_NUMBER:-}" ]; then
+            # Only update this app: legacy Xcode projects may also live in this repository.
+            sed -i '' "s/CURRENT_PROJECT_VERSION = [0-9][0-9]*;/CURRENT_PROJECT_VERSION = ${BUILD_NUMBER};/g" "$XCODE_PROJECT/project.pbxproj"
           fi
-      - name: Install locked dependencies
-        script: npm ci
-      - name: Choose a new Apple build number
-        script: node scripts/set-build-number.mjs
-      - name: Sync bundled game and native project
-        script: npm run ios:sync
-      - name: Validate game and native configuration
+      - name: Build signed IPA
         script: |
-          npm test
-          npm run verify
-      - name: Apply authorized distribution signing
-        script: xcode-project use-profiles
-      - name: Create signed IPA artifact
-        script: npm run ios:archive
+          set -eu
+          xcode-project build-ipa --project "$XCODE_PROJECT" --scheme "$XCODE_SCHEME"
     artifacts:
-      - ios/App/build/ios/ipa/*.ipa
-      - ios/App/build/ios/xcarchive/*.xcarchive
-      - ios/App/Podfile.lock
+      - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
-    publishing:
-      app_store_connect:
-        auth: integration
-        submit_to_testflight: false
-        submit_to_app_store: false
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.app
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+
+  ios-simulator:
+    name: Force Multiplier Block Academy — Simulator (no signing)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build unsigned iOS Simulator app
+        script: |
+          set -eu
+          xcodebuild -project ForceMultiplierBlockAcademy.xcodeproj \
+            -scheme ForceMultiplierBlockAcademy -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build
+    artifacts:
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/Products/Debug-iphonesimulator/*.app
+      - /tmp/xcodebuild_logs/*.log
